@@ -96,6 +96,37 @@ Click the teddy bear icon in the menu bar to access:
 
 Click the **gear icon** (top-right corner) or use the tray menu → **Settings**. From here you can see your account info and sign out.
 
+### Let Claude write your descriptions
+
+The app can let [Claude Code](https://claude.com/claude-code) see your running timer and keep its description in line with what you're working on.
+
+1. Open **Settings → Integrations** and turn on **Local API for Claude**
+2. Give Claude the timer tools (once, in a terminal):
+   ```
+   claude mcp add --transport http --scope user qte-time-tracker http://127.0.0.1:19848/mcp
+   ```
+3. Optional — remind Claude about the timer on every prompt by adding this hook to `~/.claude/settings.json`:
+   ```json
+   {
+     "hooks": {
+       "UserPromptSubmit": [
+         { "hooks": [{ "type": "command", "command": "curl -sf --max-time 1 http://127.0.0.1:19848/v1/claude/context || true" }] }
+       ]
+     }
+   }
+   ```
+
+Claude can only change the **description of a running timer** — never the project, task or time. It's saved to AgileDay when you stop the timer, as usual. The API only listens on `127.0.0.1` and rejects requests from web pages.
+
+Other tools can use the same API:
+
+| Request | What it does |
+| --- | --- |
+| `GET /v1/timer` | Running timer as JSON (description, project, task, elapsed seconds) |
+| `PUT /v1/timer/description` with `{"description": "..."}` | Replace the running timer's description (`409` if no timer is running) |
+| `GET /v1/claude/context` | Plain-text summary for the Claude hook (empty when no timer is running) |
+| `POST /mcp` | MCP server with `get_current_timer` and `set_timer_description` tools |
+
 ## Updates
 
 The app checks for updates automatically when you open it. If a new version is available, you'll see a banner at the top with an **Update** button. Click it to install — the app restarts with the new version.

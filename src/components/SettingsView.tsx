@@ -3,8 +3,15 @@ import { useApp } from "../store/context";
 import { saveFlexConfig, type FlexConfig } from "../store/flex-store";
 import { calculateFlex, formatFlexMinutes } from "../utils/flex";
 import { fmtDate } from "../utils/week";
+import { CLAUDE_HOOK_SETTINGS, CLAUDE_MCP_COMMAND, LOCAL_API_PORT } from "../utils/local-api";
 
-export type SettingsTab = "flex" | "account";
+export type SettingsTab = "flex" | "integrations" | "account";
+
+const TABS: { id: SettingsTab; label: string }[] = [
+  { id: "flex", label: "Flex" },
+  { id: "integrations", label: "Integrations" },
+  { id: "account", label: "Account" },
+];
 
 interface SettingsViewProps {
   onBack: () => void;
@@ -37,29 +44,24 @@ export function SettingsView({ onBack, defaultTab = "flex" }: SettingsViewProps)
 
       {/* Tab switcher */}
       <div className="flex mx-4 mt-3 rounded-full border border-border overflow-hidden">
-        <button
-          onClick={() => setActiveTab("flex")}
-          className={`flex-1 py-1.5 text-xs font-medium transition-all ${
-            activeTab === "flex"
-              ? "bg-bg-card text-text"
-              : "bg-transparent text-text-muted hover:text-text"
-          }`}
-        >
-          Flex
-        </button>
-        <button
-          onClick={() => setActiveTab("account")}
-          className={`flex-1 py-1.5 text-xs font-medium transition-all ${
-            activeTab === "account"
-              ? "bg-bg-card text-text"
-              : "bg-transparent text-text-muted hover:text-text"
-          }`}
-        >
-          Account
-        </button>
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={`flex-1 py-1.5 text-xs font-medium transition-all ${
+              activeTab === tab.id
+                ? "bg-bg-card text-text"
+                : "bg-transparent text-text-muted hover:text-text"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
-      {activeTab === "flex" ? <FlexSettings /> : <AccountSettings onBack={onBack} />}
+      {activeTab === "flex" && <FlexSettings />}
+      {activeTab === "integrations" && <IntegrationSettings />}
+      {activeTab === "account" && <AccountSettings onBack={onBack} />}
     </div>
   );
 }
@@ -225,6 +227,102 @@ function FlexSettings() {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function IntegrationSettings() {
+  const { localApi } = useApp();
+  const [busy, setBusy] = useState(false);
+
+  async function toggle() {
+    setBusy(true);
+    try {
+      await localApi.setEnabled(!localApi.enabled);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="px-4 py-4 space-y-4">
+      <div className="bg-bg-card rounded-xl p-4 border border-border space-y-3">
+        <div className="flex items-start gap-3">
+          <div className="flex-1">
+            <div className="text-sm font-medium text-text">Local API for Claude</div>
+            <p className="text-xs text-text-muted mt-1">
+              Lets Claude Code (and other tools on this Mac) see your running timer and write its
+              description based on what you&apos;re working on. Only reachable from this computer,
+              on port {LOCAL_API_PORT}.
+            </p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={localApi.enabled}
+            onClick={toggle}
+            disabled={busy}
+            className={`relative w-10 h-6 rounded-full shrink-0 transition-colors disabled:opacity-50 ${
+              localApi.enabled ? "bg-primary" : "bg-border"
+            }`}
+          >
+            <span
+              className={`absolute top-1 left-1 w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                localApi.enabled ? "translate-x-4" : ""
+              }`}
+            />
+          </button>
+        </div>
+        {localApi.error && <p className="text-xs text-danger">{localApi.error}</p>}
+      </div>
+
+      {localApi.enabled && (
+        <div className="bg-bg-card rounded-xl p-4 border border-border space-y-3">
+          <div className="text-sm font-medium text-text">Set up Claude Code</div>
+          <SetupStep
+            title="1. Give Claude the timer tools (run once in a terminal)"
+            code={CLAUDE_MCP_COMMAND}
+          />
+          <SetupStep
+            title="2. Optional: remind Claude about the timer on every prompt (add to ~/.claude/settings.json)"
+            code={CLAUDE_HOOK_SETTINGS}
+          />
+          <p className="text-[10px] text-text-muted">
+            Claude can only change the description of a running timer — never its project, task or
+            time. The description is saved to AgileDay when you stop the timer, as usual.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SetupStep({ title, code }: { title: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard unavailable — the text is selectable
+    }
+  }
+
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <span className="text-xs text-text-muted">{title}</span>
+        <button
+          onClick={copy}
+          className="text-[10px] font-medium text-primary hover:text-primary-dark shrink-0"
+        >
+          {copied ? "Copied!" : "Copy"}
+        </button>
+      </div>
+      <pre className="text-[10px] leading-snug bg-bg border border-border rounded-lg p-2 overflow-x-auto whitespace-pre select-text">
+        {code}
+      </pre>
     </div>
   );
 }

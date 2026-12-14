@@ -24,6 +24,7 @@ import {
 } from "../api/auth-manager";
 import { loadTimerState, saveTimerState, clearTimerState } from "./timer-store";
 import { loadFlexConfig } from "./flex-store";
+import { useLocalApi, type LocalApiControls } from "../hooks/useLocalApi";
 
 interface AppContextValue {
   state: AppState;
@@ -33,6 +34,7 @@ interface AppContextValue {
   isAuthLoading: boolean;
   logout: () => Promise<void>;
   onLogin: (auth: AuthState) => void;
+  localApi: LocalApiControls;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -45,6 +47,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [syncCounter, setSyncCounter] = useState(0);
   const [timerLoaded, setTimerLoaded] = useState(false);
   const authStateRef = useRef<AuthState | null>(null);
+  const localApi = useLocalApi(state, dispatch);
 
   authStateRef.current = authState;
 
@@ -340,7 +343,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   return (
     <AppContext.Provider
-      value={{ state, dispatch, api, isConnected, isAuthLoading, logout, onLogin }}
+      value={{ state, dispatch, api, isConnected, isAuthLoading, logout, onLogin, localApi }}
     >
       {children}
     </AppContext.Provider>

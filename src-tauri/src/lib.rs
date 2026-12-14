@@ -1,5 +1,10 @@
+mod local_api;
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{
     menu::{MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem},
     tray::TrayIconBuilder,
@@ -36,6 +41,96 @@ fn set_timer_status(
         .stop_item
         .set_enabled(running)
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Shared state for the local API server (see `local_api.rs`).
+#[derive(Default)]
+struct LocalApiState {
+    enabled: AtomicBool,
+    started: Mutex<bool>,
+    snapshot: Mutex<local_api::TimerSnapshot>,
+}
+
+/// Bridges the local API to the app: reads the timer snapshot pushed by the
+/// frontend and forwards description changes to it as an event.
+struct AppBackend {
+    app: tauri::AppHandle,
+}
+
+impl local_api::Backend for AppBackend {
+    fn enabled(&self) -> bool {
+        self.app.state::<LocalApiState>().enabled.load(Ordering::SeqCst)
+    }
+
+    fn snapshot(&self) -> local_api::TimerSnapshot {
+        self.app
+            .state::<LocalApiState>()
+            .snapshot
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    fn set_description(&self, description: &str) -> Result<(), String> {
+        // Update our copy right away so an immediate GET reflects the change;
+        // the frontend pushes the authoritative snapshot back after applying it.
+        if let Ok(mut snapshot) = self.app.state::<LocalApiState>().snapshot.lock() {
+            snapshot.description = description.to_string();
+        }
+        self.app
+            .emit("local-api-set-description", description)
+            .map_err(|e| e.to_string())
+    }
+
+    fn now_ms(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+}
+
+/// Frontend → shell: the timer changed.
+#[tauri::command]
+fn update_local_api_timer(app: tauri::AppHandle, snapshot: local_api::TimerSnapshot) {
+    if let Ok(mut current) = app.state::<LocalApiState>().snapshot.lock() {
+        *current = snapshot;
+    }
+}
+
+/// Turn the local API on or off. The listener is bound the first time it's
+/// enabled and kept for the app's lifetime; while disabled every request gets 403.
+#[tauri::command]
+fn set_local_api_enabled(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    let state = app.state::<LocalApiState>();
+    if !enabled {
+        state.enabled.store(false, Ordering::SeqCst);
+        return Ok(());
+    }
+
+    let mut started = state.started.lock().map_err(|e| e.to_string())?;
+    if !*started {
+        let listener = TcpListener::bind(("127.0.0.1", local_api::PORT)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AddrInUse {
+                format!(
+                    "Port {} is already in use — is another copy of the app running?",
+                    local_api::PORT
+                )
+            } else {
+                format!("Failed to start local API: {}", e)
+            }
+        })?;
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            let backend = AppBackend { app: handle };
+            for stream in listener.incoming().flatten() {
+                local_api::serve_connection(stream, &backend);
+            }
+        });
+        *started = true;
+    }
+    state.enabled.store(true, Ordering::SeqCst);
     Ok(())
 }
 
@@ -136,9 +231,12 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_http::init())
+        .manage(LocalApiState::default())
         .invoke_handler(tauri::generate_handler![
             wait_for_oauth_callback,
-            set_timer_status
+            set_timer_status,
+            update_local_api_timer,
+            set_local_api_enabled
         ])
         .setup(move |app| {
             if cfg!(debug_assertions) {

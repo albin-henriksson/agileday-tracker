@@ -12,9 +12,10 @@ The Rust layer handles:
 - **Window lifecycle**: show/hide toggle, Dock visibility (ActivationPolicy), window close = hide (not quit)
 - **OAuth callback server**: Localhost HTTP server on `127.0.0.1:19847` captures OAuth redirect
 - **Timer status**: `set_timer_status` Tauri command updates tray menu text and button states
+- **Local API** (`src-tauri/src/local_api.rs`, opt-in via Settings → Integrations): HTTP server on `127.0.0.1:19848` so Claude Code and other local tools can read the running timer and set its description. Serves REST (`GET /v1/timer`, `PUT /v1/timer/description`), a plain-text context endpoint for a Claude Code `UserPromptSubmit` hook (`GET /v1/claude/context`) and a stateless MCP server (`POST /mcp`, Streamable HTTP, JSON responses). Rejects requests with an `Origin` header or a non-localhost `Host`, and writes need `Content-Type: application/json`. The module has no Tauri dependency; its unit tests run with `cargo test --lib`. React pushes a `TimerSnapshot` on every timer change (`update_local_api_timer`, from `src/hooks/useLocalApi.ts`); description changes come back as the `local-api-set-description` event. `set_local_api_enabled` binds the port the first time it's enabled; while disabled, requests get 403.
 - **Plugin registration**: store, shell, http (with `unsafe-headers`), deep-link, updater, process, log
 
-Communication between Rust and React uses Tauri events (`sync-data`, `tray-stop-timer`, `tray-continue-last`, `tray-open-settings`, `tray-open-finalize`) and Tauri commands (`invoke`).
+Communication between Rust and React uses Tauri events (`sync-data`, `tray-stop-timer`, `tray-continue-last`, `tray-open-settings`, `tray-open-finalize`, `local-api-set-description`) and Tauri commands (`invoke`).
 
 ### 2. React Frontend (`src/`)
 
