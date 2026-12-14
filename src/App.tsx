@@ -12,6 +12,8 @@ import { FinalizeView } from "./components/FinalizeView";
 import { SubmissionAlert } from "./components/SubmissionAlert";
 import { FlexBadge } from "./components/FlexBadge";
 import { FlexSetupAlert } from "./components/FlexSetupAlert";
+import { ClaudeFillModal } from "./components/ClaudeFillModal";
+import { ClaudeIcon } from "./components/ClaudeIcon";
 import { useApp } from "./store/context";
 import type { TimeEntry } from "./api/types";
 
@@ -41,6 +43,7 @@ function AuthenticatedApp() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [showFinalize, setShowFinalize] = useState(false);
   const [dismissedWeeks, setDismissedWeeks] = useState<Set<string>>(new Set());
+  const [showClaudeFill, setShowClaudeFill] = useState(false);
   const stopTimerRef = useRef<(() => void) | null>(null);
 
   // Listen for tray menu items
@@ -91,11 +94,18 @@ function AuthenticatedApp() {
         }}
         className="flex items-center justify-between px-4 pt-5 pb-2 bg-bg-card border-b border-border cursor-default"
       >
-        <div className="w-16" />
+        <div className="w-24" />
         <span className="text-xs font-semibold tracking-wide text-primary uppercase pointer-events-none">
           QTE Time Tracker
         </span>
         <div className="flex items-center gap-1">
+          <button
+            onClick={() => setShowClaudeFill(true)}
+            className="w-8 h-8 flex items-center justify-center text-text-muted hover:text-primary transition-colors rounded-lg hover:bg-bg"
+            title="Fill descriptions with Claude"
+          >
+            <ClaudeIcon />
+          </button>
           <FlexBadge
             onClick={() => {
               setShowFinalize(false);
@@ -144,6 +154,17 @@ function AuthenticatedApp() {
           </button>
         </div>
       </div>
+
+      {showClaudeFill && (
+        <ClaudeFillModal
+          onClose={() => setShowClaudeFill(false)}
+          onOpenSettings={() => {
+            setShowClaudeFill(false);
+            setShowFinalize(false);
+            setSettingsTab("integrations");
+          }}
+        />
+      )}
 
       {/* Update banner */}
       <UpdateChecker />

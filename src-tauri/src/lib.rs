@@ -1,3 +1,4 @@
+mod claude_runner;
 mod local_api;
 
 use std::io::{BufRead, BufReader, Write};
@@ -50,6 +51,7 @@ struct LocalApiState {
     enabled: AtomicBool,
     started: Mutex<bool>,
     snapshot: Mutex<local_api::TimerSnapshot>,
+    custom_instructions: Mutex<String>,
 }
 
 /// Bridges the local API to the app: reads the timer snapshot pushed by the
@@ -94,6 +96,61 @@ impl local_api::Backend for AppBackend {
     fn sessions(&self) -> &local_api::SessionTracker {
         &self.sessions
     }
+
+    fn custom_instructions(&self) -> String {
+        self.app
+            .state::<LocalApiState>()
+            .custom_instructions
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// Frontend → shell: the user's custom instructions for descriptions, used in
+/// the hook text and the `describe_timer` MCP prompt.
+#[tauri::command]
+fn set_claude_instructions(app: tauri::AppHandle, instructions: String) {
+    if let Ok(mut current) = app.state::<LocalApiState>().custom_instructions.lock() {
+        *current = instructions;
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ClaudeStatus {
+    path: String,
+    version: String,
+}
+
+/// Find Claude Code and report its version. `refresh` re-runs the search.
+#[tauri::command]
+async fn claude_status(refresh: bool) -> Result<ClaudeStatus, String> {
+    tokio::task::spawn_blocking(move || {
+        let install = claude_runner::find_claude(refresh)?;
+        let version = claude_runner::claude_version(&install)?;
+        Ok(ClaudeStatus {
+            path: install.path,
+            version,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Run Claude Code headless and return its JSON result. See `claude_runner.rs`.
+#[tauri::command]
+async fn run_claude(
+    app: tauri::AppHandle,
+    request: claude_runner::RunRequest,
+) -> Result<String, String> {
+    let work_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("claude-runs");
+    tokio::task::spawn_blocking(move || claude_runner::run(&request, &work_dir))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Frontend → shell: the timer changed.
@@ -244,7 +301,10 @@ pub fn run() {
             wait_for_oauth_callback,
             set_timer_status,
             update_local_api_timer,
-            set_local_api_enabled
+            set_local_api_enabled,
+            set_claude_instructions,
+            claude_status,
+            run_claude
         ])
         .setup(move |app| {
             if cfg!(debug_assertions) {

@@ -3,6 +3,7 @@ import {
   useContext,
   useReducer,
   useEffect,
+  useCallback,
   useMemo,
   useRef,
   useState,
@@ -25,6 +26,7 @@ import {
 import { loadTimerState, saveTimerState, clearTimerState } from "./timer-store";
 import { loadFlexConfig } from "./flex-store";
 import { useLocalApi, type LocalApiControls } from "../hooks/useLocalApi";
+import { useClaudeAssist, type ClaudeAssistControls } from "../hooks/useClaudeAssist";
 
 interface AppContextValue {
   state: AppState;
@@ -35,6 +37,7 @@ interface AppContextValue {
   logout: () => Promise<void>;
   onLogin: (auth: AuthState) => void;
   localApi: LocalApiControls;
+  claude: ClaudeAssistControls;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -73,6 +76,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     );
   }, [isConnected]);
+
+  const resync = useCallback(() => setSyncCounter((c) => c + 1), []);
+  const claude = useClaudeAssist(state, dispatch, api, resync);
 
   function onLogin(auth: AuthState) {
     dispatch({ type: "SET_ERROR", payload: null });
@@ -343,7 +349,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   return (
     <AppContext.Provider
-      value={{ state, dispatch, api, isConnected, isAuthLoading, logout, onLogin, localApi }}
+      value={{
+        state,
+        dispatch,
+        api,
+        isConnected,
+        isAuthLoading,
+        logout,
+        onLogin,
+        localApi,
+        claude,
+      }}
     >
       {children}
     </AppContext.Provider>

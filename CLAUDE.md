@@ -33,7 +33,7 @@ macOS menu bar time tracker that syncs to AgileDay. Tauri v2 (Rust) shell + Reac
 
 ### Three layers
 
-1. **Tauri shell** (`src-tauri/src/lib.rs`) — system tray menu (Show, Sync, New, Stop, Quit), window lifecycle (show/hide, Dock visibility toggle), localhost OAuth callback server, plugin registration. `src-tauri/src/local_api.rs` is the opt-in local API on `127.0.0.1:19848` (REST + MCP + Claude hook context) that lets Claude Code set the running timer's description; Rust tests: `cd src-tauri && cargo test --lib`
+1. **Tauri shell** (`src-tauri/src/lib.rs`) — system tray menu (Show, Sync, New, Stop, Quit), window lifecycle (show/hide, Dock visibility toggle), localhost OAuth callback server, plugin registration. `src-tauri/src/local_api.rs` is the opt-in local API on `127.0.0.1:19848` (REST + MCP + Claude hook context) that lets Claude Code set the running timer's description; Rust tests: `cd src-tauri && cargo test --lib`. `src-tauri/src/claude_runner.rs` runs Claude Code headless (read-only connector tools only) for the Claude assistant, driven by `src/hooks/useClaudeAssist.ts` with pure logic in `src/utils/claude-assist.ts`
 2. **React frontend** (`src/`) — UI components, state via Context+useReducer, timer logic
 3. **API abstraction** (`src/api/provider.ts`) — `ApiProvider` interface with two implementations:
    - `mock-core.ts` → in-memory storage, seeded data, testable via injectable `EntryStore` (tests only)

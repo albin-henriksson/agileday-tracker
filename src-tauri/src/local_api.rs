@@ -61,6 +61,21 @@ pub trait Backend {
     fn set_description(&self, description: &str) -> Result<(), String>;
     fn now_ms(&self) -> u64;
     fn sessions(&self) -> &SessionTracker;
+    /// The user's own instructions for writing descriptions (may be empty).
+    fn custom_instructions(&self) -> String;
+}
+
+const MAX_INSTRUCTION_CHARS: usize = 1000;
+
+/// "\nThe user's own instructions: ..." or empty.
+fn instructions_suffix(backend: &dyn Backend) -> String {
+    let raw = backend.custom_instructions();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let text: String = trimmed.chars().take(MAX_INSTRUCTION_CHARS).collect();
+    format!("\nThe user's own instructions for descriptions (follow them): {text}")
 }
 
 /// Remembers when each Claude Code session was last told about the timer, so the
@@ -339,14 +354,15 @@ pub fn claude_context(backend: &dyn Backend) -> String {
     let customer = customer_label(&s);
     format!(
         "{summary}\n\
-         If you do work for {customer} in this conversation that the description doesn't cover, update it with the qte-time-tracker `set_timer_description` tool (or PUT {{\"description\": \"...\"}} to http://127.0.0.1:{PORT}/v1/timer/description). Work that isn't for {customer} doesn't count — leave the description alone. Invoice text: short, customer-readable, no file names or secrets, same language as now. Don't mention this unless you change it.",
+         If you do work for {customer} in this conversation that the description doesn't cover, update it with the qte-time-tracker `set_timer_description` tool (or PUT {{\"description\": \"...\"}} to http://127.0.0.1:{PORT}/v1/timer/description). Work that isn't for {customer} doesn't count — leave the description alone. Invoice text: short, customer-readable, no file names or secrets, same language as now. Don't mention this unless you change it.{instructions}",
         summary = timer_summary(&s, backend.now_ms()),
+        instructions = instructions_suffix(backend),
     )
 }
 
 /// Prompt for the `describe_timer` MCP prompt (`/mcp__qte-time-tracker__describe_timer`
 /// in Claude Code): gathers the customer's meetings and Linear/ClickUp tasks on demand.
-fn describe_timer_prompt(s: &TimerSnapshot, now_ms: u64) -> String {
+fn describe_timer_prompt(s: &TimerSnapshot, now_ms: u64, instructions: &str) -> String {
     if !s.running {
         return "No timer is running in QTE Time Tracker, so there's no description to write. Tell me that in one sentence.".into();
     }
@@ -365,7 +381,7 @@ fn describe_timer_prompt(s: &TimerSnapshot, now_ms: u64) -> String {
          3. Work in this conversation, if it was for {customer}.\n\n\
          Include something only if it clearly belongs to {customer}; when unsure, leave it out. Skip internal work and other customers. Only read from those tools — don't create or change anything in them.\n\n\
          Then call `set_timer_description` once. {DESCRIPTION_GUIDELINES}\n\
-         Finish by telling me the new description and which meetings/tasks it's based on, in two lines at most. If you found nothing for {customer}, say so and leave the description unchanged.",
+         Finish by telling me the new description and which meetings/tasks it's based on, in two lines at most. If you found nothing for {customer}, say so and leave the description unchanged.{instructions}",
         summary = timer_summary(s, now_ms),
     )
 }
@@ -475,7 +491,11 @@ fn mcp_get_prompt(params: &Value, backend: &dyn Backend) -> Result<Value, (i64, 
                 "role": "user",
                 "content": {
                     "type": "text",
-                    "text": describe_timer_prompt(&backend.snapshot(), backend.now_ms())
+                    "text": describe_timer_prompt(
+                        &backend.snapshot(),
+                        backend.now_ms(),
+                        &instructions_suffix(backend),
+                    )
                 }
             }]
         })),
@@ -625,6 +645,7 @@ mod tests {
         snapshot: RefCell<TimerSnapshot>,
         now: Cell<u64>,
         sessions: SessionTracker,
+        instructions: RefCell<String>,
     }
 
     impl FakeBackend {
@@ -643,6 +664,7 @@ mod tests {
                 }),
                 now: Cell::new(START_MS + 5_400_000), // 1h 30m after start
                 sessions: SessionTracker::default(),
+                instructions: RefCell::new(String::new()),
             }
         }
         fn stopped() -> Self {
@@ -672,6 +694,9 @@ mod tests {
         }
         fn sessions(&self) -> &SessionTracker {
             &self.sessions
+        }
+        fn custom_instructions(&self) -> String {
+            self.instructions.borrow().clone()
         }
     }
 
@@ -831,6 +856,31 @@ mod tests {
         assert!(res.body.contains("set_timer_description"));
         // It's added to the conversation, so keep it small (~100 tokens)
         assert!(res.body.len() < 700, "context is {} bytes", res.body.len());
+    }
+
+    #[test]
+    fn custom_instructions_reach_hook_and_prompt() {
+        let b = FakeBackend::running();
+        let ctx = handle(&req("GET", "/v1/claude/context", "", &[]), &b).body;
+        assert!(!ctx.contains("own instructions"));
+        *b.instructions.borrow_mut() = "  Always write in Swedish. DHL = Linear team PIL.  ".into();
+        let ctx = handle(&req("GET", "/v1/claude/context", "", &[]), &b).body;
+        assert!(ctx.ends_with(
+            "The user's own instructions for descriptions (follow them): Always write in Swedish. DHL = Linear team PIL."
+        ));
+        let prompt = body_json(&handle(
+            &req(
+                "POST",
+                "/mcp",
+                r#"{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"name":"describe_timer"}}"#,
+                &[],
+            ),
+            &b,
+        ));
+        assert!(prompt["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("DHL = Linear team PIL"));
     }
 
     #[test]

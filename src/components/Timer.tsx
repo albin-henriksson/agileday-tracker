@@ -3,6 +3,8 @@ import { useTimer, formatTime } from "../hooks/useTimer";
 import { useApp } from "../store/context";
 import { ProjectPicker } from "./ProjectPicker";
 import { TaskPicker } from "./TaskPicker";
+import { ClaudeTimerSuggestion } from "./ClaudeTimerSuggestion";
+import { ClaudeIcon } from "./ClaudeIcon";
 
 interface Suggestion {
   description: string;
@@ -30,7 +32,7 @@ export function Timer({ onStopRef }: TimerProps) {
     setTask,
     setElapsedSeconds,
   } = useTimer();
-  const { state } = useApp();
+  const { state, claude } = useApp();
 
   // Expose stop to parent via ref
   useEffect(() => {
@@ -290,10 +292,23 @@ export function Timer({ onStopRef }: TimerProps) {
         </div>
       )}
 
+      <ClaudeTimerSuggestion />
+
       {/* Project & task row */}
-      <div className="flex items-center gap-1 px-3 pb-3">
+      <div className="flex items-center gap-1 px-3 pb-3 pt-1">
         <ProjectPicker selectedId={projectId} onSelect={setProject} />
         <TaskPicker projectId={projectId} selectedId={taskId} onSelect={setTask} />
+        {isRunning && (
+          <button
+            onClick={() => void claude.suggestForTimer()}
+            disabled={claude.busy !== null}
+            title="Ask Claude to describe this timer from the customer's meetings and Linear/ClickUp tasks"
+            className="ml-auto flex items-center gap-1 px-2 py-1 text-xs text-text-muted hover:text-primary rounded-lg hover:bg-white/60 disabled:opacity-40 transition-colors"
+          >
+            <ClaudeIcon className="w-3.5 h-3.5" />
+            Describe
+          </button>
+        )}
       </div>
     </div>
   );

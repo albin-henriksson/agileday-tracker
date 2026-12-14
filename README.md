@@ -98,9 +98,19 @@ Click the **gear icon** (top-right corner) or use the tray menu → **Settings**
 
 ### Let Claude write your descriptions
 
-The app can let [Claude Code](https://claude.com/claude-code) see your running timer and keep its description in line with what you're working on.
+The app can use [Claude Code](https://claude.com/claude-code) to write descriptions from each customer's **meetings** (Granola, Google Calendar) and **Linear/ClickUp tasks**. You need Claude Code installed and signed in with your claude.ai account, with those connectors connected. Claude only reads from them, only uses what belongs to the entry's customer, and only *suggests* — nothing changes until you accept.
 
-1. Open **Settings → Integrations** and turn on **Local API for Claude**
+**Claude assistant** (Settings → Integrations):
+
+- **Timer suggestions:** turn on **Suggest timer descriptions** and Claude checks every 15/30/60 minutes while a timer runs, then shows "Claude suggests: …" under the timer with **Use** / **Dismiss**. It waits longer after checks that found nothing new, and doesn't run again while a suggestion is waiting. Click **Describe** next to the task to check right away.
+- **Today / this week:** click the ✦ icon in the title bar, pick **Today** or **This week**, and Claude suggests items that are missing from each entry. Tick the ones you want and **Apply** — they're added to the entries in AgileDay. Submitted entries and absences are skipped.
+- **Your instructions:** language, style, and which Linear teams or ClickUp spaces belong to which customer (e.g. `DHL = Linear team "PIL"`). Used for every suggestion and by Claude Code via the local API below.
+- **Model and cost:** Sonnet by default (Haiku is cheaper, Opus more thorough). Each run has a spending cap ($0.50 for a timer check, $1 for a day, $2 for a week); the last run's cost is shown in Settings.
+- **Tools:** Claude runs with no shell or file access and can only call the read-only connector tools the app allows. If it was blocked from a tool it needed, Settings lists it with an **Allow** button (read-only tools only).
+
+**Inside Claude Code** — the app can also let Claude Code see your running timer and keep its description in line with what you're working on:
+
+1. Open **Settings → Integrations** and turn on **Local API for Claude Code**
 2. Give Claude the timer tools (once, in a terminal):
    ```
    claude mcp add --transport http --scope user qte-time-tracker http://127.0.0.1:19848/mcp

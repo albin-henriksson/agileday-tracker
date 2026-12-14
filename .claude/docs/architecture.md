@@ -12,6 +12,7 @@ The Rust layer handles:
 - **Window lifecycle**: show/hide toggle, Dock visibility (ActivationPolicy), window close = hide (not quit)
 - **OAuth callback server**: Localhost HTTP server on `127.0.0.1:19847` captures OAuth redirect
 - **Timer status**: `set_timer_status` Tauri command updates tray menu text and button states
+- **Claude runner** (`src-tauri/src/claude_runner.rs`): runs Claude Code headless (`claude -p`) for the Claude assistant. Finds the CLI through the user's login shell (`$SHELL -ilc`, since GUI apps don't get the shell PATH) with fallbacks, and runs it locked down: `--tools ""` (no built-in tools), `--permission-mode dontAsk` + `--allowedTools` (read-only connector tools from the frontend), hooks disabled, empty working dir in the app cache, `--no-session-persistence`, `--max-budget-usd`, `--json-schema` for structured output, one run at a time, with a timeout. Commands: `claude_status`, `run_claude`, `set_claude_instructions` (custom instructions also used by the local API's hook text and `describe_timer` prompt).
 - **Local API** (`src-tauri/src/local_api.rs`, opt-in via Settings → Integrations): HTTP server on `127.0.0.1:19848` so Claude Code and other local tools can read the running timer and set its description. Serves REST (`GET /v1/timer`, `PUT /v1/timer/description`), a plain-text context endpoint for a Claude Code `UserPromptSubmit` hook (`POST /v1/claude/context` with the hook's stdin JSON; throttled by `SessionTracker` to once per 30 min per Claude session and once per new timer) and a stateless MCP server (`POST /mcp`, Streamable HTTP, JSON responses) with `get_current_timer` / `set_timer_description` tools and a `describe_timer` prompt that has Claude gather the customer's meetings and Linear/ClickUp tasks since the timer started. All text tells Claude to describe only work for the timer's customer (`customerName` from the project). Rejects requests with an `Origin` header or a non-localhost `Host`, and writes need `Content-Type: application/json`. The module has no Tauri dependency; its unit tests run with `cargo test --lib`. React pushes a `TimerSnapshot` on every timer change (`update_local_api_timer`, from `src/hooks/useLocalApi.ts`); description changes come back as the `local-api-set-description` event. `set_local_api_enabled` binds the port the first time it's enabled; while disabled, requests get 403.
 - **Plugin registration**: store, shell, http (with `unsafe-headers`), deep-link, updater, process, log
 
@@ -43,6 +44,14 @@ src/
 | `MockProvider` | `mock-core.ts` | In-memory storage with seeded data, injectable `EntryStore` (tests only) |
 
 Provider is created in `context.tsx` based on auth state. If authenticated, `createAgileDayProvider()` is used. Otherwise `null` (login screen shown).
+
+## Claude Assistant
+
+`src/hooks/useClaudeAssist.ts` (mounted in `AppProvider`, exposed as `claude` on the context) drives it; prompts, schemas, result parsing, the schedule and the tool allowlist are pure functions in `src/utils/claude-assist.ts`. Settings persist in `claude-assist.json` (`src/store/claude-assist-store.ts`).
+
+- **Timer**: while a timer runs and auto mode is on, a run is due one interval after start, then one interval after each run, doubling (up to 4×) after runs with nothing new. No run while one is busy or a suggestion is pending. The result is a suggestion (`ClaudeTimerSuggestion`), applied to the timer only if it's still the same timer.
+- **Today / this week** (`ClaudeFillModal`): fetches fresh AgileDay entries, keeps editable work entries (`selectEditableEntries`: not SUBMITTED/APPROVED, not `summary-`, not ABSENCE/IDLE), asks Claude for missing items per entry, and on apply re-reads entries and merges the items with `mergeDescriptions` before PATCHing, then resyncs.
+- Blocked tools come back in `permission_denials`; Settings offers **Allow** for read-only-looking ones (`isReadOnlyTool`), stored in `extraAllowedTools`.
 
 ## State Management
 

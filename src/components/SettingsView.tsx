@@ -4,6 +4,7 @@ import { saveFlexConfig, type FlexConfig } from "../store/flex-store";
 import { calculateFlex, formatFlexMinutes } from "../utils/flex";
 import { fmtDate } from "../utils/week";
 import { CLAUDE_HOOK_SETTINGS, CLAUDE_MCP_COMMAND, LOCAL_API_PORT } from "../utils/local-api";
+import { ClaudeAssistSettings } from "./ClaudeAssistSettings";
 
 export type SettingsTab = "flex" | "integrations" | "account";
 
@@ -24,7 +25,7 @@ export function SettingsView({ onBack, defaultTab = "flex" }: SettingsViewProps)
   return (
     <div className="flex flex-col flex-1 overflow-y-auto">
       {/* Header with back button */}
-      <div className="flex items-center gap-2 px-4 py-3 border-b border-border">
+      <div className="flex items-center gap-2 px-4 py-3 border-b border-border shrink-0">
         <button
           onClick={onBack}
           className="w-8 h-8 flex items-center justify-center text-text-muted hover:text-text transition-colors rounded-lg hover:bg-bg"
@@ -43,7 +44,7 @@ export function SettingsView({ onBack, defaultTab = "flex" }: SettingsViewProps)
       </div>
 
       {/* Tab switcher */}
-      <div className="flex mx-4 mt-3 rounded-full border border-border overflow-hidden">
+      <div className="flex mx-4 mt-3 rounded-full border border-border overflow-hidden shrink-0">
         {TABS.map((tab) => (
           <button
             key={tab.id}
@@ -246,10 +247,12 @@ function IntegrationSettings() {
 
   return (
     <div className="px-4 py-4 space-y-4">
+      <ClaudeAssistSettings />
+
       <div className="bg-bg-card rounded-xl p-4 border border-border space-y-3">
         <div className="flex items-start gap-3">
           <div className="flex-1">
-            <div className="text-sm font-medium text-text">Local API for Claude</div>
+            <div className="text-sm font-medium text-text">Local API for Claude Code</div>
             <p className="text-xs text-text-muted mt-1">
               Lets Claude Code (and other tools on this Mac) see your running timer and write its
               description based on what you&apos;re working on. Only reachable from this computer,
