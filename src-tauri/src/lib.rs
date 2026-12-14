@@ -56,6 +56,7 @@ struct LocalApiState {
 /// frontend and forwards description changes to it as an event.
 struct AppBackend {
     app: tauri::AppHandle,
+    sessions: local_api::SessionTracker,
 }
 
 impl local_api::Backend for AppBackend {
@@ -88,6 +89,10 @@ impl local_api::Backend for AppBackend {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0)
+    }
+
+    fn sessions(&self) -> &local_api::SessionTracker {
+        &self.sessions
     }
 }
 
@@ -123,7 +128,10 @@ fn set_local_api_enabled(app: tauri::AppHandle, enabled: bool) -> Result<(), Str
         })?;
         let handle = app.clone();
         std::thread::spawn(move || {
-            let backend = AppBackend { app: handle };
+            let backend = AppBackend {
+                app: handle,
+                sessions: local_api::SessionTracker::default(),
+            };
             for stream in listener.incoming().flatten() {
                 local_api::serve_connection(stream, &backend);
             }

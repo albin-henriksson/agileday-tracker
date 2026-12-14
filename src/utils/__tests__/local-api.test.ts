@@ -3,7 +3,7 @@ import { buildTimerSnapshot } from "../local-api";
 import type { TimerState } from "../../store/reducer";
 import type { Project, Task } from "../../api/types";
 
-const projects: Project[] = [{ id: "p1", name: "Acme", color: "#fff" }];
+const projects: Project[] = [{ id: "p1", name: "DHL - PIL", customerName: "DHL", color: "#fff" }];
 const tasks: Task[] = [
   { id: "t1", projectId: "p1", name: "Development", billable: true, active: true },
 ];
@@ -20,14 +20,18 @@ function timer(overrides: Partial<TimerState> = {}): TimerState {
 }
 
 describe("buildTimerSnapshot", () => {
-  it("resolves project and task names for a running timer", () => {
-    expect(buildTimerSnapshot(timer(), projects, tasks)).toEqual({
+  it("resolves customer, project and task for a running timer", () => {
+    const start = new Date("2026-12-14T09:05:00.000Z");
+    const local = `${String(start.getHours()).padStart(2, "0")}:${String(start.getMinutes()).padStart(2, "0")}`;
+    expect(buildTimerSnapshot(timer({ startTime: start.toISOString() }), projects, tasks)).toEqual({
       running: true,
       description: "Fix login",
-      projectName: "Acme",
+      customerName: "DHL",
+      projectName: "DHL - PIL",
       taskName: "Development",
-      startTime: "2026-12-14T09:00:00.000Z",
-      startedAtMs: Date.parse("2026-12-14T09:00:00.000Z"),
+      startTime: "2026-12-14T09:05:00.000Z",
+      startTimeLocal: local,
+      startedAtMs: start.getTime(),
     });
   });
 
@@ -40,10 +44,12 @@ describe("buildTimerSnapshot", () => {
     expect(snap.running).toBe(false);
     expect(snap.startTime).toBeNull();
     expect(snap.startedAtMs).toBeNull();
+    expect(snap.startTimeLocal).toBeNull();
   });
 
   it("uses null names when project or task are not loaded", () => {
     const snap = buildTimerSnapshot(timer({ projectId: "unknown", taskId: "x" }), projects, []);
+    expect(snap.customerName).toBeNull();
     expect(snap.projectName).toBeNull();
     expect(snap.taskName).toBeNull();
   });

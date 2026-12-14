@@ -283,12 +283,18 @@ function IntegrationSettings() {
             code={CLAUDE_MCP_COMMAND}
           />
           <SetupStep
-            title="2. Optional: remind Claude about the timer on every prompt (add to ~/.claude/settings.json)"
+            title="2. Optional: remind Claude about the timer, at most every 30 min per session (add to ~/.claude/settings.json)"
             code={CLAUDE_HOOK_SETTINGS}
           />
+          <p className="text-xs text-text-muted">
+            To write the description from this customer&apos;s meetings and Linear/ClickUp tasks,
+            run <code className="text-[10px]">/mcp__qte-time-tracker__describe_timer</code> in
+            Claude Code.
+          </p>
           <p className="text-[10px] text-text-muted">
-            Claude can only change the description of a running timer — never its project, task or
-            time. The description is saved to AgileDay when you stop the timer, as usual.
+            Claude only describes work for the timer&apos;s customer, and can only change the
+            description of a running timer — never its project, task or time. The description is
+            saved to AgileDay when you stop the timer, as usual.
           </p>
         </div>
       )}

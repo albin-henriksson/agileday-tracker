@@ -4,9 +4,12 @@
 //! Endpoints:
 //! - `GET  /v1/timer`              → current timer as JSON
 //! - `PUT  /v1/timer/description`  → `{"description": "..."}` replaces the running timer's description
-//! - `GET  /v1/claude/context`     → plain-text context for a Claude Code `UserPromptSubmit` hook,
-//!   empty when no timer is running
-//! - `POST /mcp`                   → MCP server (Streamable HTTP transport, JSON responses, stateless)
+//! - `POST /v1/claude/context`     → plain-text context for a Claude Code `UserPromptSubmit` hook.
+//!   Takes the hook's stdin JSON and answers at most once per [`REMINDER_INTERVAL_MS`] per
+//!   Claude session (and once per new timer); otherwise, or with no timer running, it's empty.
+//!   `GET` returns the same text unthrottled, for debugging.
+//! - `POST /mcp`                   → MCP server (Streamable HTTP transport, JSON responses, stateless):
+//!   tools `get_current_timer` / `set_timer_description`, prompt `describe_timer`
 //!
 //! Hardening against browsers (any web page can make requests to localhost):
 //! - the `Host` header must be `127.0.0.1:<port>` or `localhost:<port>` (blocks DNS rebinding)
@@ -20,12 +23,17 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub const PORT: u16 = 19848;
 pub const MAX_DESCRIPTION_CHARS: usize = 500;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
-const MAX_BODY_BYTES: usize = 64 * 1024;
+// Hook input includes the user's whole prompt, which can be large.
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// How often the hook reminds a Claude session about the running timer.
+pub const REMINDER_INTERVAL_MS: u64 = 30 * 60 * 1000;
+const MAX_TRACKED_SESSIONS: usize = 200;
 const SUPPORTED_MCP_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// What the frontend reports about the timer. Sent from React on every timer change.
@@ -34,10 +42,13 @@ const SUPPORTED_MCP_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-2
 pub struct TimerSnapshot {
     pub running: bool,
     pub description: String,
+    pub customer_name: Option<String>,
     pub project_name: Option<String>,
     pub task_name: Option<String>,
     /// ISO-8601 start time, as stored by the frontend
     pub start_time: Option<String>,
+    /// Start time in the user's local time zone, e.g. "09:12", for human-readable text
+    pub start_time_local: Option<String>,
     /// Start time as Unix epoch milliseconds, used to compute elapsed time
     pub started_at_ms: Option<u64>,
 }
@@ -49,6 +60,42 @@ pub trait Backend {
     /// Apply a validated description to the running timer.
     fn set_description(&self, description: &str) -> Result<(), String>;
     fn now_ms(&self) -> u64;
+    fn sessions(&self) -> &SessionTracker;
+}
+
+/// Remembers when each Claude Code session was last told about the timer, so the
+/// hook stays quiet most of the time instead of adding context to every prompt.
+#[derive(Default)]
+pub struct SessionTracker {
+    /// session id → (timer start ms, last reminder ms)
+    seen: Mutex<HashMap<String, (u64, u64)>>,
+}
+
+impl SessionTracker {
+    /// True if `session_id` should get a reminder now: first prompt since this timer
+    /// started, or [`REMINDER_INTERVAL_MS`] since the last reminder. Records the reminder.
+    pub fn should_remind(&self, session_id: &str, timer_start_ms: u64, now_ms: u64) -> bool {
+        let Ok(mut seen) = self.seen.lock() else {
+            return true;
+        };
+        let due = match seen.get(session_id) {
+            Some(&(start, last)) => {
+                start != timer_start_ms || now_ms.saturating_sub(last) >= REMINDER_INTERVAL_MS
+            }
+            None => true,
+        };
+        if due {
+            if seen.len() >= MAX_TRACKED_SESSIONS {
+                let day = 24 * 60 * 60 * 1000;
+                seen.retain(|_, &mut (_, last)| now_ms.saturating_sub(last) < day);
+                if seen.len() >= MAX_TRACKED_SESSIONS {
+                    seen.clear();
+                }
+            }
+            seen.insert(session_id.to_string(), (timer_start_ms, now_ms));
+        }
+        due
+    }
 }
 
 #[derive(Debug)]
@@ -132,6 +179,29 @@ pub fn handle(req: &Request, backend: &dyn Backend) -> Response {
             }
         }
         ("GET", "/v1/claude/context") => Response::text(claude_context(backend)),
+        ("POST", "/v1/claude/context") => {
+            if !is_json(req) {
+                return Response::error(415, "Content-Type must be application/json");
+            }
+            let session_id = serde_json::from_slice::<Value>(&req.body)
+                .ok()
+                .and_then(|v| v.get("session_id")?.as_str().map(str::to_string));
+            let s = backend.snapshot();
+            let due = match (session_id, s.running) {
+                (_, false) => false,
+                (Some(id), true) => backend.sessions().should_remind(
+                    &id,
+                    s.started_at_ms.unwrap_or(0),
+                    backend.now_ms(),
+                ),
+                (None, true) => true,
+            };
+            Response::text(if due {
+                claude_context(backend)
+            } else {
+                String::new()
+            })
+        }
         ("POST", "/mcp") => {
             if !is_json(req) {
                 return Response::error(415, "Content-Type must be application/json");
@@ -200,6 +270,7 @@ fn timer_json(backend: &dyn Backend) -> Value {
     json!({
         "running": s.running,
         "description": s.description,
+        "customerName": s.customer_name,
         "projectName": s.project_name,
         "taskName": s.task_name,
         "startTime": s.start_time,
@@ -217,40 +288,85 @@ fn format_duration(seconds: u64) -> String {
     }
 }
 
+/// The customer the timer is for. Falls back to the project when the customer is unknown.
+fn customer_label(s: &TimerSnapshot) -> String {
+    match (&s.customer_name, &s.project_name) {
+        (Some(c), _) if !c.trim().is_empty() => c.clone(),
+        (_, Some(p)) => format!("project {p}"),
+        _ => "this project".into(),
+    }
+}
+
+fn quoted_description(s: &TimerSnapshot) -> String {
+    if s.description.trim().is_empty() {
+        "(empty)".to_string()
+    } else {
+        format!("\"{}\"", s.description)
+    }
+}
+
 fn timer_summary(s: &TimerSnapshot, now_ms: u64) -> String {
     if !s.running {
         return "No timer is running in QTE Time Tracker.".into();
     }
+    let customer = s.customer_name.as_deref().unwrap_or("unknown customer");
     let project = s.project_name.as_deref().unwrap_or("unknown project");
     let task = s.task_name.as_deref().unwrap_or("unknown task");
-    let elapsed = elapsed_seconds(s, now_ms)
-        .map(|e| format!(", running for {}", format_duration(e)))
+    let since = s
+        .start_time_local
+        .as_deref()
+        .map(|t| format!(" since {t}"))
         .unwrap_or_default();
-    let description = if s.description.trim().is_empty() {
-        "(empty)".to_string()
-    } else {
-        format!("\"{}\"", s.description)
-    };
+    let elapsed = elapsed_seconds(s, now_ms)
+        .map(|e| format!(" ({})", format_duration(e)))
+        .unwrap_or_default();
     format!(
-        "QTE Time Tracker timer is running on project \"{project}\", task \"{task}\"{elapsed}. Current description: {description}."
+        "QTE Time Tracker timer running{since}{elapsed} for customer \"{customer}\", project \"{project}\", task \"{task}\". Description: {}.",
+        quoted_description(s)
     )
 }
 
-const DESCRIPTION_GUIDELINES: &str = "The description is shown to the customer on their invoice. Keep it short (a few words up to one sentence), outcome-focused and customer-readable — no file names, internal jargon, secrets or personal data. Write it in the same language as the existing description (English if empty). If it already covers the work, leave it alone; if the work has grown, extend it rather than dropping what was there.";
+/// Rules every description must follow. Shared by the hook text, the MCP tools and the prompt.
+const DESCRIPTION_GUIDELINES: &str = "Only describe work for the timer's customer: this session's work if it was for them, meetings with them, and their Linear/ClickUp tasks. Leave out internal work and other customers. It's invoice text the customer reads: short (a few words up to one sentence), customer-readable, no file names, internal jargon, secrets or personal data, same language as the existing description (English if empty). Cover only this timer session — earlier sessions today are saved separately. Extend rather than drop what's already there.";
 
-/// Text for a Claude Code `UserPromptSubmit` hook. Empty when there's nothing to say,
-/// so the hook adds no context.
+/// Text for a Claude Code `UserPromptSubmit` hook. Empty when no timer is running,
+/// so the hook adds no context. Kept short: it lands in the conversation history.
 pub fn claude_context(backend: &dyn Backend) -> String {
     let s = backend.snapshot();
     if !s.running {
         return String::new();
     }
+    let customer = customer_label(&s);
     format!(
         "{summary}\n\
-         If the work in this conversation isn't reflected in that description, update it — with the `set_timer_description` tool from the `qte-time-tracker` MCP server if you have it, otherwise:\n\
-         curl -s -X PUT http://127.0.0.1:{PORT}/v1/timer/description -H 'Content-Type: application/json' -d '{{\"description\": \"...\"}}'\n\
-         {DESCRIPTION_GUIDELINES} Don't mention the time tracker to the user unless you change the description.",
+         If you do work for {customer} in this conversation that the description doesn't cover, update it with the qte-time-tracker `set_timer_description` tool (or PUT {{\"description\": \"...\"}} to http://127.0.0.1:{PORT}/v1/timer/description). Work that isn't for {customer} doesn't count — leave the description alone. Invoice text: short, customer-readable, no file names or secrets, same language as now. Don't mention this unless you change it.",
         summary = timer_summary(&s, backend.now_ms()),
+    )
+}
+
+/// Prompt for the `describe_timer` MCP prompt (`/mcp__qte-time-tracker__describe_timer`
+/// in Claude Code): gathers the customer's meetings and Linear/ClickUp tasks on demand.
+fn describe_timer_prompt(s: &TimerSnapshot, now_ms: u64) -> String {
+    if !s.running {
+        return "No timer is running in QTE Time Tracker, so there's no description to write. Tell me that in one sentence.".into();
+    }
+    let customer = customer_label(s);
+    let window = match (&s.start_time_local, &s.start_time) {
+        (Some(local), Some(iso)) => format!("from {local} ({iso}) until now"),
+        (_, Some(iso)) => format!("from {iso} until now"),
+        _ => "today".into(),
+    };
+    format!(
+        "Write the description for my running QTE Time Tracker timer.\n\n\
+         {summary}\n\n\
+         Find what I did for {customer} {window}, using only these sources:\n\
+         1. Meetings with {customer} in that window — from my meeting notes or calendar (e.g. Granola, Google Calendar), if connected.\n\
+         2. Linear and ClickUp tasks belonging to {customer} that I worked on, commented on or moved in that window, if connected.\n\
+         3. Work in this conversation, if it was for {customer}.\n\n\
+         Include something only if it clearly belongs to {customer}; when unsure, leave it out. Skip internal work and other customers. Only read from those tools — don't create or change anything in them.\n\n\
+         Then call `set_timer_description` once. {DESCRIPTION_GUIDELINES}\n\
+         Finish by telling me the new description and which meetings/tasks it's based on, in two lines at most. If you found nothing for {customer}, say so and leave the description unchanged.",
+        summary = timer_summary(s, now_ms),
     )
 }
 
@@ -280,6 +396,8 @@ fn handle_mcp(body: &[u8], backend: &dyn Backend) -> Response {
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": mcp_tools() })),
         "tools/call" => mcp_call_tool(&params, backend),
+        "prompts/list" => Ok(json!({ "prompts": mcp_prompts() })),
+        "prompts/get" => mcp_get_prompt(&params, backend),
         _ => Err((-32601, format!("Method not found: {method}"))),
     };
     match result {
@@ -300,10 +418,13 @@ fn mcp_initialize(params: &Value) -> Value {
     };
     json!({
         "protocolVersion": version,
-        "capabilities": { "tools": { "listChanged": false } },
+        "capabilities": {
+            "tools": { "listChanged": false },
+            "prompts": { "listChanged": false }
+        },
         "serverInfo": { "name": "qte-time-tracker", "version": env!("CARGO_PKG_VERSION") },
         "instructions": format!(
-            "Reads and updates the running timer in the user's QTE Time Tracker (AgileDay time reporting). When you work on something for the user while a timer is running, keep the timer's description in line with that work using set_timer_description. {DESCRIPTION_GUIDELINES}"
+            "Reads and updates the running timer in the user's QTE Time Tracker (AgileDay time reporting). When you do work for the timer's customer, keep the timer's description in line with it using set_timer_description. {DESCRIPTION_GUIDELINES}"
         ),
     })
 }
@@ -312,7 +433,7 @@ fn mcp_tools() -> Value {
     json!([
         {
             "name": "get_current_timer",
-            "description": "Get the running timer in QTE Time Tracker: whether it's running, its project, task, description and elapsed time.",
+            "description": "Get the running timer in QTE Time Tracker: whether it's running, its customer, project, task, start time, description and elapsed time.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true, "openWorldHint": false }
         },
@@ -336,6 +457,30 @@ fn mcp_tools() -> Value {
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
         }
     ])
+}
+
+fn mcp_prompts() -> Value {
+    json!([{
+        "name": "describe_timer",
+        "title": "Describe timer from meetings & tasks",
+        "description": "Write the running timer's description from this customer's meetings and Linear/ClickUp tasks since the timer started."
+    }])
+}
+
+fn mcp_get_prompt(params: &Value, backend: &dyn Backend) -> Result<Value, (i64, String)> {
+    match params.get("name").and_then(Value::as_str).unwrap_or("") {
+        "describe_timer" => Ok(json!({
+            "description": "Write the running timer's description from the customer's meetings and tasks",
+            "messages": [{
+                "role": "user",
+                "content": {
+                    "type": "text",
+                    "text": describe_timer_prompt(&backend.snapshot(), backend.now_ms())
+                }
+            }]
+        })),
+        name => Err((-32602, format!("Unknown prompt: {name}"))),
+    }
 }
 
 fn tool_result(text: String, is_error: bool) -> Value {
@@ -471,11 +616,15 @@ pub fn serve_connection(stream: TcpStream, backend: &dyn Backend) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+
+    const START_MS: u64 = 1_000_000;
 
     struct FakeBackend {
         enabled: bool,
         snapshot: RefCell<TimerSnapshot>,
+        now: Cell<u64>,
+        sessions: SessionTracker,
     }
 
     impl FakeBackend {
@@ -485,18 +634,25 @@ mod tests {
                 snapshot: RefCell::new(TimerSnapshot {
                     running: true,
                     description: "Fix login".into(),
-                    project_name: Some("Acme".into()),
+                    customer_name: Some("DHL".into()),
+                    project_name: Some("DHL - PIL".into()),
                     task_name: Some("Development".into()),
-                    start_time: Some("2026-12-14T09:00:00.000Z".into()),
-                    started_at_ms: Some(1_000_000),
+                    start_time: Some("2026-12-14T08:00:00.000Z".into()),
+                    start_time_local: Some("09:00".into()),
+                    started_at_ms: Some(START_MS),
                 }),
+                now: Cell::new(START_MS + 5_400_000), // 1h 30m after start
+                sessions: SessionTracker::default(),
             }
         }
         fn stopped() -> Self {
             FakeBackend {
-                enabled: true,
                 snapshot: RefCell::new(TimerSnapshot::default()),
+                ..Self::running()
             }
+        }
+        fn advance(&self, ms: u64) {
+            self.now.set(self.now.get() + ms);
         }
     }
 
@@ -512,7 +668,10 @@ mod tests {
             Ok(())
         }
         fn now_ms(&self) -> u64 {
-            1_000_000 + 5_400_000 // 1h 30m after start
+            self.now.get()
+        }
+        fn sessions(&self) -> &SessionTracker {
+            &self.sessions
         }
     }
 
@@ -545,7 +704,8 @@ mod tests {
         let v = body_json(&res);
         assert_eq!(v["running"], true);
         assert_eq!(v["description"], "Fix login");
-        assert_eq!(v["projectName"], "Acme");
+        assert_eq!(v["customerName"], "DHL");
+        assert_eq!(v["projectName"], "DHL - PIL");
         assert_eq!(v["elapsedSeconds"], 5400);
     }
 
@@ -662,11 +822,74 @@ mod tests {
     fn claude_context_describes_running_timer() {
         let b = FakeBackend::running();
         let res = handle(&req("GET", "/v1/claude/context", "", &[]), &b);
-        assert!(res
-            .body
-            .contains("project \"Acme\", task \"Development\", running for 1h 30m"));
-        assert!(res.body.contains("Current description: \"Fix login\""));
+        assert!(res.body.contains(
+            "running since 09:00 (1h 30m) for customer \"DHL\", project \"DHL - PIL\", task \"Development\""
+        ));
+        assert!(res.body.contains("Description: \"Fix login\""));
+        assert!(res.body.contains("If you do work for DHL"));
+        assert!(res.body.contains("Work that isn't for DHL doesn't count"));
         assert!(res.body.contains("set_timer_description"));
+        // It's added to the conversation, so keep it small (~100 tokens)
+        assert!(res.body.len() < 700, "context is {} bytes", res.body.len());
+    }
+
+    #[test]
+    fn claude_context_falls_back_to_project_without_customer() {
+        let b = FakeBackend::running();
+        b.snapshot.borrow_mut().customer_name = None;
+        let res = handle(&req("GET", "/v1/claude/context", "", &[]), &b);
+        assert!(res.body.contains("If you do work for project DHL - PIL"));
+    }
+
+    fn hook(b: &FakeBackend, session: &str) -> String {
+        let body = format!(
+            r#"{{"session_id":"{session}","prompt":"hi","hook_event_name":"UserPromptSubmit"}}"#
+        );
+        let res = handle(&req("POST", "/v1/claude/context", &body, &[]), b);
+        assert_eq!(res.status, 200);
+        res.body
+    }
+
+    #[test]
+    fn hook_reminds_each_session_at_most_every_interval() {
+        let b = FakeBackend::running();
+        assert!(!hook(&b, "a").is_empty(), "first prompt gets context");
+        assert!(hook(&b, "a").is_empty(), "second prompt is quiet");
+        assert!(
+            !hook(&b, "b").is_empty(),
+            "other sessions are tracked separately"
+        );
+        b.advance(REMINDER_INTERVAL_MS - 1);
+        assert!(hook(&b, "a").is_empty());
+        b.advance(1);
+        assert!(
+            !hook(&b, "a").is_empty(),
+            "reminded again after the interval"
+        );
+        assert!(hook(&b, "a").is_empty());
+    }
+
+    #[test]
+    fn hook_reminds_again_when_a_new_timer_starts() {
+        let b = FakeBackend::running();
+        assert!(!hook(&b, "a").is_empty());
+        b.snapshot.borrow_mut().started_at_ms = Some(START_MS + 60_000);
+        assert!(!hook(&b, "a").is_empty());
+    }
+
+    #[test]
+    fn hook_is_quiet_without_timer() {
+        let b = FakeBackend::stopped();
+        assert!(hook(&b, "a").is_empty());
+    }
+
+    #[test]
+    fn session_tracker_stays_bounded() {
+        let t = SessionTracker::default();
+        for i in 0..(MAX_TRACKED_SESSIONS * 3) {
+            assert!(t.should_remind(&format!("s{i}"), 1, 1));
+        }
+        assert!(t.seen.lock().unwrap().len() <= MAX_TRACKED_SESSIONS);
     }
 
     #[test]
@@ -778,6 +1001,51 @@ mod tests {
         ));
         assert_eq!(call["result"]["isError"], true);
         assert_eq!(call["result"]["content"][0]["text"], "No timer is running");
+    }
+
+    #[test]
+    fn mcp_describe_timer_prompt_is_customer_scoped() {
+        let b = FakeBackend::running();
+        let list = body_json(&handle(
+            &req(
+                "POST",
+                "/mcp",
+                r#"{"jsonrpc":"2.0","id":7,"method":"prompts/list"}"#,
+                &[],
+            ),
+            &b,
+        ));
+        assert_eq!(list["result"]["prompts"][0]["name"], "describe_timer");
+
+        let get = body_json(&handle(
+            &req(
+                "POST",
+                "/mcp",
+                r#"{"jsonrpc":"2.0","id":8,"method":"prompts/get","params":{"name":"describe_timer"}}"#,
+                &[],
+            ),
+            &b,
+        ));
+        let msg = &get["result"]["messages"][0];
+        assert_eq!(msg["role"], "user");
+        let text = msg["content"]["text"].as_str().unwrap();
+        assert!(text
+            .contains("Find what I did for DHL from 09:00 (2026-12-14T08:00:00.000Z) until now"));
+        assert!(text.contains("Meetings with DHL"));
+        assert!(text.contains("Linear and ClickUp tasks belonging to DHL"));
+        assert!(text.contains("when unsure, leave it out"));
+        assert!(text.contains("set_timer_description"));
+
+        let unknown = body_json(&handle(
+            &req(
+                "POST",
+                "/mcp",
+                r#"{"jsonrpc":"2.0","id":9,"method":"prompts/get","params":{"name":"nope"}}"#,
+                &[],
+            ),
+            &b,
+        ));
+        assert_eq!(unknown["error"]["code"], -32602);
     }
 
     #[test]
