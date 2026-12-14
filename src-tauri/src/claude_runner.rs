@@ -96,15 +96,25 @@ fn fallback_path_env(home: &Path) -> String {
     parts.join(":")
 }
 
-/// Wait for a child with a timeout, killing it when time's up.
+/// Error text for a run the user cancelled; the frontend matches on it.
+pub const CANCELLED: &str = "Cancelled";
+
+/// Wait for a child with a timeout, killing it when time's up or when `cancel`
+/// is set.
 fn wait_with_timeout(
     child: &mut Child,
     timeout: Duration,
+    cancel: Option<&AtomicBool>,
 ) -> Result<std::process::ExitStatus, String> {
     let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
+            Ok(None) if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(CANCELLED.into());
+            }
             Ok(None) if start.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -120,6 +130,7 @@ fn wait_with_timeout(
 fn run_collect(
     mut cmd: Command,
     timeout: Duration,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(std::process::ExitStatus, String, String), String> {
     let mut child = cmd
         .stdin(Stdio::null())
@@ -139,7 +150,7 @@ fn run_collect(
         let _ = err.read_to_string(&mut s);
         s
     });
-    let status = wait_with_timeout(&mut child, timeout)?;
+    let status = wait_with_timeout(&mut child, timeout, cancel)?;
     let stdout = out_thread.join().unwrap_or_default();
     let stderr = err_thread.join().unwrap_or_default();
     Ok((status, stdout, stderr))
@@ -153,7 +164,7 @@ fn probe_login_shell() -> (Option<String>, Option<String>) {
     let mut cmd = Command::new(shell);
     // -i so rc files that set up PATH (nvm, asdf, ...) are read; -l for profile files
     cmd.args(["-ilc", &script]);
-    match run_collect(cmd, PROBE_TIMEOUT) {
+    match run_collect(cmd, PROBE_TIMEOUT, None) {
         Ok((_, stdout, _)) => parse_probe_output(&stdout),
         Err(_) => (None, None),
     }
@@ -195,7 +206,7 @@ pub fn find_claude(refresh: bool) -> Result<ClaudeInstall, String> {
 pub fn claude_version(install: &ClaudeInstall) -> Result<String, String> {
     let mut cmd = Command::new(&install.path);
     cmd.arg("--version").env("PATH", &install.path_env);
-    let (status, stdout, stderr) = run_collect(cmd, Duration::from_secs(20))?;
+    let (status, stdout, stderr) = run_collect(cmd, Duration::from_secs(20), None)?;
     if status.success() {
         Ok(stdout.trim().to_string())
     } else {
@@ -250,6 +261,14 @@ pub fn build_args(req: &RunRequest) -> Vec<String> {
 }
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// Stop the run in progress, if any. It returns `Err(CANCELLED)`.
+pub fn cancel() {
+    if RUNNING.load(Ordering::SeqCst) {
+        CANCEL.store(true, Ordering::SeqCst);
+    }
+}
 
 struct RunningGuard;
 impl Drop for RunningGuard {
@@ -265,6 +284,7 @@ pub fn run(req: &RunRequest, work_dir: &Path) -> Result<String, String> {
         return Err("Claude is already working on another request".into());
     }
     let _guard = RunningGuard;
+    CANCEL.store(false, Ordering::SeqCst);
 
     let install = find_claude(false)?;
     std::fs::create_dir_all(work_dir)
@@ -276,7 +296,7 @@ pub fn run(req: &RunRequest, work_dir: &Path) -> Result<String, String> {
         .env("PATH", &install.path_env)
         .env("NO_COLOR", "1");
     let timeout = Duration::from_secs(req.timeout_secs.clamp(30, 1800));
-    let (status, stdout, stderr) = run_collect(cmd, timeout)?;
+    let (status, stdout, stderr) = run_collect(cmd, timeout, Some(&CANCEL))?;
 
     // Errors (budget exceeded, schema failure, ...) still come back as a JSON result
     if stdout.trim_start().starts_with('{') {
@@ -373,7 +393,24 @@ mod tests {
     fn wait_with_timeout_kills_slow_children() {
         let mut cmd = Command::new("sleep");
         cmd.arg("5");
-        let err = run_collect(cmd, Duration::from_millis(300)).unwrap_err();
+        let err = run_collect(cmd, Duration::from_millis(300), None).unwrap_err();
         assert!(err.contains("Timed out"));
+    }
+
+    #[test]
+    fn wait_with_timeout_stops_on_cancel() {
+        let flag = AtomicBool::new(false);
+        let mut cmd = Command::new("sleep");
+        cmd.arg("5");
+        let started = Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                flag.store(true, Ordering::SeqCst);
+            });
+            let err = run_collect(cmd, Duration::from_secs(30), Some(&flag)).unwrap_err();
+            assert_eq!(err, CANCELLED);
+        });
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 }

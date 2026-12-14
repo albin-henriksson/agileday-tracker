@@ -13,7 +13,7 @@ import { SubmissionAlert } from "./components/SubmissionAlert";
 import { FlexBadge } from "./components/FlexBadge";
 import { FlexSetupAlert } from "./components/FlexSetupAlert";
 import { ClaudeFillModal } from "./components/ClaudeFillModal";
-import { ClaudeIcon } from "./components/ClaudeIcon";
+import { ClaudeIcon, Spinner } from "./components/ClaudeIcon";
 import { useApp } from "./store/context";
 import type { TimeEntry } from "./api/types";
 
@@ -35,6 +35,33 @@ export function App() {
   }
 
   return <AuthenticatedApp />;
+}
+
+/** Title-bar entry to the Claude review: spins while Claude works, dots when results wait. */
+function ClaudeButton({ onClick }: { onClick: () => void }) {
+  const { claude } = useApp();
+  const working = claude.busy === "day" || claude.busy === "week";
+  const ready = claude.review.status === "ready" && Object.keys(claude.review.drafts).length > 0;
+  const title = working
+    ? "Claude is reading your meetings and tasks…"
+    : ready
+      ? "Claude has additions for you to review"
+      : "Add to descriptions with Claude";
+  return (
+    <button
+      onClick={onClick}
+      className={`relative w-8 h-8 flex items-center justify-center transition-colors rounded-lg hover:bg-bg ${
+        working || ready ? "text-primary" : "text-text-muted hover:text-primary"
+      }`}
+      title={title}
+      aria-label={title}
+    >
+      {working ? <Spinner className="w-4 h-4" /> : <ClaudeIcon />}
+      {ready && !working && (
+        <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-primary ring-2 ring-white motion-safe:animate-pop-in" />
+      )}
+    </button>
+  );
 }
 
 function AuthenticatedApp() {
@@ -99,13 +126,7 @@ function AuthenticatedApp() {
           QTE Time Tracker
         </span>
         <div className="flex items-center gap-1">
-          <button
-            onClick={() => setShowClaudeFill(true)}
-            className="w-8 h-8 flex items-center justify-center text-text-muted hover:text-primary transition-colors rounded-lg hover:bg-bg"
-            title="Fill descriptions with Claude"
-          >
-            <ClaudeIcon />
-          </button>
+          <ClaudeButton onClick={() => setShowClaudeFill(true)} />
           <FlexBadge
             onClick={() => {
               setShowFinalize(false);

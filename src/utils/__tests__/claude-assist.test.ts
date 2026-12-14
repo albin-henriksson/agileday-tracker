@@ -4,8 +4,13 @@ import {
   ENTRIES_SCHEMA,
   TIMER_SCHEMA,
   allowedTools,
+  appendToDescription,
   applyAdditions,
   buildEntriesPrompt,
+  descriptionItems,
+  draftAdditions,
+  draftsFromSuggestions,
+  pendingChanges,
   buildTimerPrompt,
   defaultAllowedTools,
   isReadOnlyTool,
@@ -85,6 +90,8 @@ describe("buildTimerPrompt", () => {
     expect(p).toContain("Linear and ClickUp tasks belonging to DHL");
     expect(p).toContain('Current description: "Release planning"');
     expect(p).toContain("Never create, change or comment on anything");
+    expect(p).toContain("one entry per customer per day");
+    expect(p).toContain("Only add. Never repeat, reword or replace");
     expect(p).not.toContain("My own instructions");
   });
 
@@ -96,7 +103,7 @@ describe("buildTimerPrompt", () => {
     expect(p).toContain(
       "My own instructions (follow them):\nWrite in Swedish.\nDHL = Linear team PIL"
     );
-    expect(p).toContain("since 10:00");
+    expect(p).toContain("last checked at 10:00; only look for what happened after that");
   });
 
   it("falls back to the project when the customer is unknown", () => {
@@ -137,6 +144,8 @@ describe("buildEntriesPrompt", () => {
     expect(p).toContain("description: (empty)");
     expect(p).toContain("Search once for the whole range (2026-12-14 to 2026-12-15)");
     expect(p).toContain("Use ticket IDs");
+    expect(p).toContain("one entry per customer per day");
+    expect(p).toContain("Only add. Never repeat, reword or replace");
   });
 });
 
@@ -198,29 +207,46 @@ describe("parseRunOutput", () => {
 });
 
 describe("parseTimerResult", () => {
-  it("returns a cleaned suggestion when changed", () => {
+  it("joins new, cleaned items into one addition", () => {
     expect(
       parseTimerResult(
         {
-          changed: true,
-          description: " - Release planning,\n  sync with DHL ",
+          add: [" - Weekly sync with DHL. ", "release planning", "LIN-123  checkout fix", 3],
           sources: ["Meeting: DHL sync", 3],
         },
         "Release planning"
       )
-    ).toEqual({ description: "Release planning, sync with DHL", sources: ["Meeting: DHL sync"] });
+    ).toEqual({
+      addition: "Weekly sync with DHL; LIN-123 checkout fix",
+      sources: ["Meeting: DHL sync"],
+    });
   });
 
-  it("ignores unchanged, identical, empty or oversized suggestions", () => {
-    expect(parseTimerResult({ changed: false, description: "x", sources: [] }, "")).toBeNull();
-    expect(
-      parseTimerResult({ changed: true, description: "Same", sources: [] }, " Same ")
-    ).toBeNull();
-    expect(parseTimerResult({ changed: true, description: "  ", sources: [] }, "")).toBeNull();
-    expect(
-      parseTimerResult({ changed: true, description: "a".repeat(501), sources: [] }, "")
-    ).toBeNull();
+  it("returns null when nothing new is found", () => {
+    expect(parseTimerResult({ add: [], sources: [] }, "")).toBeNull();
+    expect(parseTimerResult({ add: ["Same thing"], sources: [] }, "did same  THING")).toBeNull();
+    expect(parseTimerResult({ add: ["  ", "a".repeat(201)], sources: [] }, "")).toBeNull();
+    expect(parseTimerResult({ changed: true, description: "old shape" }, "")).toBeNull();
     expect(parseTimerResult(null, "")).toBeNull();
+  });
+
+  it("caps the number of items", () => {
+    const r = parseTimerResult({ add: ["a", "b", "c", "d"], sources: [] }, "");
+    expect(r?.addition).toBe("a; b; c");
+  });
+});
+
+describe("appendToDescription", () => {
+  it("keeps the existing text and appends the addition", () => {
+    expect(appendToDescription("Release planning", "Weekly sync")).toBe(
+      "Release planning; Weekly sync"
+    );
+    expect(appendToDescription("Release planning;", " ; Weekly sync ")).toBe(
+      "Release planning; Weekly sync"
+    );
+    expect(appendToDescription("", "Weekly sync")).toBe("Weekly sync");
+    expect(appendToDescription("Keep", "   ")).toBe("Keep");
+    expect(appendToDescription("x".repeat(490), "y".repeat(50))).toHaveLength(500);
   });
 });
 
@@ -280,6 +306,58 @@ describe("applyAdditions", () => {
   });
 });
 
+describe("drafts", () => {
+  const suggestions = [
+    { entryId: "a", add: ["Weekly sync", "Deploy"], sources: ["Meeting"] },
+    { entryId: "b", add: ["Checkout"], sources: [] },
+  ];
+
+  it("start selected with Claude's lines", () => {
+    const drafts = draftsFromSuggestions(suggestions);
+    expect(drafts.a).toEqual({
+      entryId: "a",
+      lines: ["Weekly sync", "Deploy"],
+      selected: true,
+      sources: ["Meeting"],
+    });
+    // Editing a draft doesn't touch the suggestion
+    drafts.a.lines[0] = "Edited";
+    expect(suggestions[0].add[0]).toBe("Weekly sync");
+  });
+
+  it("add only edited, non-empty lines that aren't there yet", () => {
+    const draft = {
+      entryId: "a",
+      lines: ["- Weekly sync with DHL ", "", "Release planning", "weekly sync with dhl", "New"],
+      selected: true,
+      sources: [],
+    };
+    expect(draftAdditions("- Release planning\n- Bug fixes", draft)).toEqual([
+      "Weekly sync with DHL",
+      "New",
+    ]);
+  });
+
+  it("collect changes for selected drafts only", () => {
+    const drafts = draftsFromSuggestions(suggestions);
+    drafts.b.selected = false;
+    drafts.a.lines = ["Weekly sync", ""];
+    const entries = [
+      { id: "a", description: "- Release planning" },
+      { id: "b", description: "" },
+      { id: "c", description: "" },
+    ];
+    expect(pendingChanges(drafts, entries)).toEqual([{ entryId: "a", add: ["Weekly sync"] }]);
+    drafts.a.lines = ["release planning"];
+    expect(pendingChanges(drafts, entries)).toEqual([]);
+  });
+
+  it("split descriptions into items for display", () => {
+    expect(descriptionItems("- A\n\n  - B  \nC")).toEqual(["A", "B", "C"]);
+    expect(descriptionItems("")).toEqual([]);
+  });
+});
+
 describe("nextTimerRunAt", () => {
   const start = 1_000_000;
   const min = 60_000;
@@ -298,7 +376,7 @@ describe("nextTimerRunAt", () => {
 
 describe("schemas", () => {
   it("require the fields the parsers read", () => {
-    expect(TIMER_SCHEMA.required).toEqual(["changed", "description", "sources"]);
+    expect(TIMER_SCHEMA.required).toEqual(["add", "sources"]);
     expect(ENTRIES_SCHEMA.properties.suggestions.items.required).toEqual([
       "entryId",
       "add",

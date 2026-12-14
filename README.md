@@ -98,12 +98,12 @@ Click the **gear icon** (top-right corner) or use the tray menu → **Settings**
 
 ### Let Claude write your descriptions
 
-The app can use [Claude Code](https://claude.com/claude-code) to write descriptions from each customer's **meetings** (Granola, Google Calendar) and **Linear/ClickUp tasks**. You need Claude Code installed and signed in with your claude.ai account, with those connectors connected. Claude only reads from them, only uses what belongs to the entry's customer, and only *suggests* — nothing changes until you accept.
+The app can use [Claude Code](https://claude.com/claude-code) to fill in descriptions from each customer's **meetings** (Granola, Google Calendar) and **Linear/ClickUp tasks**. You need Claude Code installed and signed in with your claude.ai account, with those connectors connected. Claude only reads from them, only uses what belongs to the entry's customer, and only **adds** lines — it never rewrites what's there. You can edit every line before anything is saved.
 
 **Claude assistant** (Settings → Integrations):
 
-- **Timer suggestions:** turn on **Suggest timer descriptions** and Claude checks every 15/30/60 minutes while a timer runs, then shows "Claude suggests: …" under the timer with **Use** / **Dismiss**. It waits longer after checks that found nothing new, and doesn't run again while a suggestion is waiting. Click **Describe** next to the task to check right away.
-- **Today / this week:** click the ✦ icon in the title bar, pick **Today** or **This week**, and Claude suggests items that are missing from each entry. Tick the ones you want and **Apply** — they're added to the entries in AgileDay. Submitted entries and absences are skipped.
+- **Today / this week:** click the ✦ icon in the title bar, pick **Today** or **This week**, and **Find what's missing**. You get one card per entry (usually one per customer per day): the existing lines, then Claude's new lines as editable fields. Fix the wording, press **Enter** for another line, **Backspace** on an empty line to remove it, untick entries you don't want, then **Add** (⌘↵). Only the new lines are appended in AgileDay. It runs in the background — close the window and the ✦ icon spins while Claude works and gets a dot when the results are ready. **Cancel** stops a run. Submitted entries and absences are skipped.
+- **Timer suggestions:** turn on **Suggest additions for the timer** and Claude checks every 15/30/60 minutes while a timer runs, then shows what to add under the timer as an editable line: **Enter** adds it to the description, **Esc** dismisses. It waits longer after checks that found nothing new, and doesn't run again while a suggestion is waiting. Click **Suggest** next to the task to check right away.
 - **Your instructions:** language, style, and which Linear teams or ClickUp spaces belong to which customer (e.g. `DHL = Linear team "PIL"`). Used for every suggestion and by Claude Code via the local API below.
 - **Model and cost:** Sonnet by default (Haiku is cheaper, Opus more thorough). Each run has a spending cap ($0.50 for a timer check, $1 for a day, $2 for a week); the last run's cost is shown in Settings.
 - **Tools:** Claude runs with no shell or file access and can only call the read-only connector tools the app allows. If it was blocked from a tool it needed, Settings lists it with an **Allow** button (read-only tools only).
@@ -116,29 +116,38 @@ The app can use [Claude Code](https://claude.com/claude-code) to write descripti
    claude mcp add --transport http --scope user qte-time-tracker http://127.0.0.1:19848/mcp
    ```
 3. Optional — let Claude know about the timer while you work by adding this hook to `~/.claude/settings.json`:
+
    ```json
    {
      "hooks": {
        "UserPromptSubmit": [
-         { "hooks": [{ "type": "command", "command": "curl -sf --max-time 1 -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:19848/v1/claude/context || true" }] }
+         {
+           "hooks": [
+             {
+               "type": "command",
+               "command": "curl -sf --max-time 1 -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:19848/v1/claude/context || true"
+             }
+           ]
+         }
        ]
      }
    }
    ```
 
    The hook adds about 140 tokens to a Claude session **at most once every 30 minutes** (and again when you start a new timer); every other prompt gets nothing. It takes a few milliseconds, and nothing at all when the app is closed.
+
 4. To write the description from the customer's **meetings and Linear/ClickUp tasks** since the timer started, run `/mcp__qte-time-tracker__describe_timer` in Claude Code. It reads your connected meeting notes, calendar, Linear and ClickUp, so it takes a little while — it only runs when you ask.
 
 Claude only describes work for the **timer's customer** — internal work and other customers are left out. It can only change the **description of a running timer** — never the project, task or time. It's saved to AgileDay when you stop the timer, as usual. The API only listens on `127.0.0.1` and rejects requests from web pages.
 
 Other tools can use the same API:
 
-| Request | What it does |
-| --- | --- |
-| `GET /v1/timer` | Running timer as JSON (description, project, task, elapsed seconds) |
-| `PUT /v1/timer/description` with `{"description": "..."}` | Replace the running timer's description (`409` if no timer is running) |
-| `POST /v1/claude/context` with the hook input | Plain-text context for the Claude hook, at most once per 30 min per session (`GET` returns it unthrottled) |
-| `POST /mcp` | MCP server: `get_current_timer` and `set_timer_description` tools, `describe_timer` prompt |
+| Request                                                   | What it does                                                                                               |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `GET /v1/timer`                                           | Running timer as JSON (description, project, task, elapsed seconds)                                        |
+| `PUT /v1/timer/description` with `{"description": "..."}` | Replace the running timer's description (`409` if no timer is running)                                     |
+| `POST /v1/claude/context` with the hook input             | Plain-text context for the Claude hook, at most once per 30 min per session (`GET` returns it unthrottled) |
+| `POST /mcp`                                               | MCP server: `get_current_timer` and `set_timer_description` tools, `describe_timer` prompt                 |
 
 ## Updates
 
@@ -175,6 +184,7 @@ npx tauri signer generate -w ~/.tauri/mykey.key --ci
 ```
 
 Then build with:
+
 ```bash
 TAURI_SIGNING_PRIVATE_KEY=$(cat ~/.tauri/mykey.key) \
 TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
@@ -186,6 +196,7 @@ npx tauri build --bundles app
 ### Code quality
 
 Before pushing, run the full check suite:
+
 ```bash
 npm run check    # typecheck → lint → format → test
 ```
@@ -194,14 +205,14 @@ This is the same check CI runs on every push. PRs that fail checks won't be merg
 
 ### Key commands
 
-| Command | What it does |
-|---------|-------------|
-| `npm run dev` | Vite dev server (port 1420) |
-| `npm run tauri dev` | Full app in dev mode |
-| `npm run test` | Run all tests (131 tests) |
-| `npm run lint` | ESLint |
-| `npm run format` | Prettier (auto-fix) |
-| `npm run check` | All of the above |
+| Command             | What it does                |
+| ------------------- | --------------------------- |
+| `npm run dev`       | Vite dev server (port 1420) |
+| `npm run tauri dev` | Full app in dev mode        |
+| `npm run test`      | Run all tests (131 tests)   |
+| `npm run lint`      | ESLint                      |
+| `npm run format`    | Prettier (auto-fix)         |
+| `npm run check`     | All of the above            |
 
 ### Documentation for AI assistance
 

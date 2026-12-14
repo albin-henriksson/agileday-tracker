@@ -302,11 +302,11 @@ export function Timer({ onStopRef }: TimerProps) {
           <button
             onClick={() => void claude.suggestForTimer()}
             disabled={claude.busy !== null}
-            title="Ask Claude to describe this timer from the customer's meetings and Linear/ClickUp tasks"
+            title="Ask Claude what to add, from the customer's meetings and Linear/ClickUp tasks"
             className="ml-auto flex items-center gap-1 px-2 py-1 text-xs text-text-muted hover:text-primary rounded-lg hover:bg-white/60 disabled:opacity-40 transition-colors"
           >
             <ClaudeIcon className="w-3.5 h-3.5" />
-            Describe
+            Suggest
           </button>
         )}
       </div>

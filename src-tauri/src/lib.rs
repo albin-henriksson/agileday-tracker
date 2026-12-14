@@ -153,6 +153,13 @@ async fn run_claude(
         .map_err(|e| e.to_string())?
 }
 
+/// Stop the Claude run in progress. The pending `run_claude` call then fails
+/// with "Cancelled".
+#[tauri::command]
+fn cancel_claude() {
+    claude_runner::cancel();
+}
+
 /// Frontend → shell: the timer changed.
 #[tauri::command]
 fn update_local_api_timer(app: tauri::AppHandle, snapshot: local_api::TimerSnapshot) {
@@ -304,7 +311,8 @@ pub fn run() {
             set_local_api_enabled,
             set_claude_instructions,
             claude_status,
-            run_claude
+            run_claude,
+            cancel_claude
         ])
         .setup(move |app| {
             if cfg!(debug_assertions) {

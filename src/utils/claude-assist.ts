@@ -163,9 +163,9 @@ export function buildTimerPrompt(input: TimerPromptInput, customInstructions: st
   const customer = input.customerName || `project ${input.projectName ?? "unknown"}`;
   const current = input.description.trim() ? `"${input.description.trim()}"` : "(empty)";
   const since = input.previousRunLocal
-    ? `Focus on what happened since ${input.previousRunLocal}, when this was last checked, but keep earlier work that's already in the description.`
+    ? `It was last checked at ${input.previousRunLocal}; only look for what happened after that.`
     : "";
-  return `You write the description for a running timer in my time tracker (AgileDay). It's ${input.nowLocal} now.
+  return `You add to the description of a running timer in my time tracker (AgileDay). It's ${input.nowLocal} now. I log one entry per customer per day, and the description says what I did that day.
 
 Timer: customer "${customer}", project "${input.projectName ?? "unknown"}", task "${input.taskName ?? "unknown"}", started ${input.startTimeLocal} (${input.startTime}).
 Current description: ${current}
@@ -178,20 +178,20 @@ Be quick: a few targeted searches, not a full review.
 
 Rules:
 - ${INVOICE_RULES}
-- One line for this timer session only; earlier sessions today are saved separately.
-- Extend the current description rather than dropping what's there. If it already covers the work, or you found nothing for ${customer}, set changed to false.${instructionsBlock(customInstructions)}
+- Only add. Never repeat, reword or replace what the description already says; I keep that as it is.
+- Each item is a short phrase (e.g. "Weekly sync with product team", "LIN-123 checkout fix"). At most 3.
+- If the description already covers the work, or you found nothing for ${customer}, answer with no items.${instructionsBlock(customInstructions)}
 
-Answer with: changed (boolean), description (the full new one-line description, or the current one if unchanged), sources (short labels of the meetings/tasks you used, e.g. "Meeting: DHL weekly sync", "LIN-123").`;
+Answer with: add (the new items, without leading dashes; empty if nothing new) and sources (short labels of the meetings/tasks you used, e.g. "Meeting: DHL weekly sync", "LIN-123").`;
 }
 
 export const TIMER_SCHEMA = {
   type: "object",
   properties: {
-    changed: { type: "boolean" },
-    description: { type: "string" },
+    add: { type: "array", items: { type: "string" } },
     sources: { type: "array", items: { type: "string" } },
   },
-  required: ["changed", "description", "sources"],
+  required: ["add", "sources"],
   additionalProperties: false,
 };
 
@@ -224,7 +224,7 @@ export function buildEntriesPrompt(
     .join("\n");
   const dates = [...new Set(entries.map((e) => e.date))].sort();
   const range = dates.length > 1 ? `${dates[0]} to ${dates[dates.length - 1]}` : dates[0];
-  return `You complement the descriptions of my time entries in AgileDay for ${scopeLabel}. Each entry is one customer, project and task on one day; its description is a list of items.
+  return `You add to the descriptions of my time entries in AgileDay for ${scopeLabel}. I usually log one entry per customer per day; its description is a list of items saying what I did that day.
 
 Entries:
 ${list}
@@ -236,8 +236,9 @@ Search once for the whole range (${range}) per source, then match results to ent
 
 Rules:
 - ${INVOICE_RULES}
-- Only add items that are missing; never repeat or reword what an entry already says.
-- If a customer has several entries on the same day (different tasks), put each item under the task it fits best, once.
+- Only add. Never repeat, reword or replace what an entry already says; I keep that as it is.
+- Each item is a short phrase (e.g. "Weekly sync with product team", "LIN-123 checkout fix"). At most 5 per entry.
+- In the rare case a customer has more than one entry on a day, put each item on the entry it fits best, once.
 - Leave entries alone when you find nothing for them; don't invent work to fill the hours.${instructionsBlock(customInstructions)}
 
 Answer with suggestions: one per entry you'd change, with entryId, add (new description items, each a short line without a leading dash) and sources (short labels of the meetings/tasks used).`;
@@ -373,8 +374,18 @@ function cleanSources(value: unknown): string[] {
 }
 
 export interface TimerSuggestion {
-  description: string;
+  /** Text to add to the timer's description, e.g. "Weekly sync; LIN-123 fix" */
+  addition: string;
   sources: string[];
+}
+
+const TIMER_ITEM_SEPARATOR = "; ";
+const MAX_TIMER_ITEMS = 3;
+
+/** Whether `item` is already said in `description` (case- and space-insensitive). */
+function alreadySaid(description: string, item: string): boolean {
+  const haystack = oneLine(description).toLowerCase();
+  return haystack.length > 0 && haystack.includes(oneLine(item).toLowerCase());
 }
 
 /** A usable timer suggestion, or null when Claude found nothing new. */
@@ -384,11 +395,32 @@ export function parseTimerResult(
 ): TimerSuggestion | null {
   if (!structured || typeof structured !== "object") return null;
   const r = structured as Record<string, unknown>;
-  if (r.changed !== true || typeof r.description !== "string") return null;
-  const description = oneLine(r.description).replace(/^-\s+/, "");
-  if (!description || description.length > MAX_TIMER_DESCRIPTION) return null;
-  if (description === oneLine(currentDescription)) return null;
-  return { description, sources: cleanSources(r.sources) };
+  if (!Array.isArray(r.add)) return null;
+  const items: string[] = [];
+  for (const raw of r.add) {
+    if (typeof raw !== "string") continue;
+    const item = oneLine(raw)
+      .replace(/^[-•*]\s*/, "")
+      .replace(/[;.]+$/, "");
+    if (!item || item.length > MAX_ITEM_CHARS) continue;
+    if (alreadySaid(currentDescription, item)) continue;
+    if (items.some((i) => i.toLowerCase() === item.toLowerCase())) continue;
+    if (items.length < MAX_TIMER_ITEMS) items.push(item);
+  }
+  if (items.length === 0) return null;
+  return { addition: items.join(TIMER_ITEM_SEPARATOR), sources: cleanSources(r.sources) };
+}
+
+/**
+ * The timer description with `addition` appended. The existing text is kept
+ * as it is; the result is capped at the API's 500 characters.
+ */
+export function appendToDescription(current: string, addition: string): string {
+  const base = oneLine(current);
+  const extra = oneLine(addition).replace(/^[;,]\s*/, "");
+  if (!extra) return base;
+  const joined = base ? `${base.replace(/[;,]$/, "")}${TIMER_ITEM_SEPARATOR}${extra}` : extra;
+  return joined.slice(0, MAX_TIMER_DESCRIPTION);
 }
 
 export interface EntrySuggestion {
@@ -440,6 +472,62 @@ export function parseEntriesResult(
 /** The description after adding Claude's items, in the app's "- item" format. */
 export function applyAdditions(existing: string, add: string[]): string {
   return add.reduce((desc, line) => mergeDescriptions(desc, line), existing);
+}
+
+/** Existing description items without their leading dashes, for display. */
+export function descriptionItems(description: string): string[] {
+  return description
+    .split("\n")
+    .map((l) => oneLine(l).replace(/^-\s*/, ""))
+    .filter(Boolean);
+}
+
+/**
+ * The user's editable version of what Claude wants to add to one entry. Lines
+ * can be changed, removed or added before anything is saved.
+ */
+export interface EntryDraft {
+  entryId: string;
+  lines: string[];
+  selected: boolean;
+  sources: string[];
+}
+
+export type Drafts = Record<string, EntryDraft>;
+
+export function draftsFromSuggestions(suggestions: EntrySuggestion[]): Drafts {
+  return Object.fromEntries(
+    suggestions.map((s) => [
+      s.entryId,
+      { entryId: s.entryId, lines: [...s.add], selected: true, sources: s.sources },
+    ])
+  );
+}
+
+/** The lines that will actually be added: trimmed, non-empty, not already there. */
+export function draftAdditions(existingDescription: string, draft: EntryDraft): string[] {
+  const existing = new Set(descriptionItems(existingDescription).map((l) => l.toLowerCase()));
+  const result: string[] = [];
+  for (const line of draft.lines) {
+    const cleaned = oneLine(line).replace(/^[-•*]\s*/, "");
+    const key = cleaned.toLowerCase();
+    if (!cleaned || existing.has(key) || result.some((r) => r.toLowerCase() === key)) continue;
+    result.push(cleaned);
+  }
+  return result;
+}
+
+/** Selected drafts that would add at least one line, with what they add. */
+export function pendingChanges(
+  drafts: Drafts,
+  entries: Pick<PromptEntry, "id" | "description">[]
+): { entryId: string; add: string[] }[] {
+  return entries.flatMap((e) => {
+    const draft = drafts[e.id];
+    if (!draft?.selected) return [];
+    const add = draftAdditions(e.description, draft);
+    return add.length ? [{ entryId: e.id, add }] : [];
+  });
 }
 
 // ---------------------------------------------------------------------------

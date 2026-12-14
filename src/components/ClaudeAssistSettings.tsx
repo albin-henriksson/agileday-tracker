@@ -50,9 +50,9 @@ export function ClaudeAssistSettings() {
         <span className="text-sm font-medium text-text flex-1">Claude assistant</span>
       </div>
       <p className="text-xs text-text-muted">
-        Writes descriptions from each customer&apos;s meetings and Linear/ClickUp tasks, using
-        Claude Code and your connectors. It only reads from them, and only suggests — you choose
-        what to use.
+        Adds to your descriptions from each customer&apos;s meetings and Linear/ClickUp tasks, using
+        Claude Code and your connectors. It only reads from them and only adds lines — you edit and
+        approve every line before it&apos;s saved.
       </p>
 
       {/* Install status */}
@@ -84,7 +84,7 @@ export function ClaudeAssistSettings() {
       {/* Automatic timer suggestions */}
       <div className="flex items-center gap-3">
         <div className="flex-1">
-          <div className="text-xs font-medium text-text">Suggest timer descriptions</div>
+          <div className="text-xs font-medium text-text">Suggest additions for the timer</div>
           <div className="text-[10px] text-text-muted">
             While a timer runs. Waits longer when nothing new turns up.
           </div>
